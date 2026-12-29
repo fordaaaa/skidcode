@@ -31,7 +31,11 @@ export function DialogSkidJailbreak(props: { onBack?: () => void }) {
       options={options()}
       onSelect={(option) => {
         local.agent.set(option.value)
-        void config.update({ default_agent: option.value }).catch(() => undefined)
+        void config
+          .update((draft) => {
+            draft.default_agent = option.value
+          })
+          .catch(() => undefined)
         toast.show({
           variant: "success",
           message: `Default jailbreak/agent set to "${option.value}"`,

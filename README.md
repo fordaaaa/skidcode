@@ -76,13 +76,13 @@ Open the dedicated settings menu with `/skidsettings` (aliases: `/skid`, `/skidc
 
 ## Build from Source (Optional)
 
-Requires [Bun](https://bun.sh):
+Requires [Bun](https://bun.sh) 1.4.4+:
 
 **macOS:**
 ```bash
 cd src
 HUSKY=0 bun install
-OPENCODE_CHANNEL=latest OPENCODE_VERSION=2.2.5 OPENCODE_TARGET=darwin-arm64 bun run --cwd packages/cli build --skip-install --skip-web-ui
+OPENCODE_CHANNEL=latest OPENCODE_VERSION=2.6.7 OPENCODE_TARGET=darwin-arm64 bun run --cwd packages/cli build --skip-install --skip-web-ui
 ```
 *(Use `OPENCODE_TARGET=darwin-x64` on Intel Macs.)*
 
@@ -92,6 +92,7 @@ cd src
 set HUSKY=0
 bun install
 set OPENCODE_CHANNEL=latest
+set OPENCODE_VERSION=2.6.7
 set OPENCODE_TARGET=windows-x64-baseline
 bun run --cwd packages/cli build --skip-install --skip-web-ui
 ```

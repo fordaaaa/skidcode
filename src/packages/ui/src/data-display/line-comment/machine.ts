@@ -176,12 +176,11 @@ export function transitionLineCommentEditor(
   }
 
   if (event.type === "action.clicked") {
-    const alternate = state.alternate && allowsAlternate(event.config)
+    const alternate = event.modified && event.config.alternateSubmit !== null
 
-    // An empty compact editor's action cancels, unless Mod turned it into the alternate submit.
     if (!alternate && !canSubmit(event.config)) return cancel(state, false)
 
-    return submit(state, event.config, alternate || (event.modified && event.config.alternateSubmit !== null))
+    return submit(state, event.config, alternate)
   }
 
   if (event.type === "submit.requested") return submit(state, event.config, false)
@@ -207,6 +206,7 @@ export function viewLineCommentEditor(state: LineCommentEditorState, config: Lin
     trackModifiers: state.status !== "disposed" && allowsAlternate(config),
     compactVariant: alternateActive || submitting ? "submit" : config.value.trim() ? "neutral" : "ghost-muted",
     compactDisabled: submitting || (alternateActive && !!config.alternateSubmit?.disabled),
+    defaultDisabled: submitting || !submittable || (alternateActive && !!config.alternateSubmit?.disabled),
     mentionItems,
     activeMentionPath:
       state.status === "mention-open" || state.status === "mention-loading"
@@ -226,7 +226,8 @@ function textareaKey(state: Live, key: LineCommentEditorKey, config: LineComment
   }
 
   if (key.key === "Enter" && !key.shift) {
-    if (modifiedKey(key) && config.alternateSubmit) return key.repeat ? handled(state) : submit(state, config, true)
+    if (modifiedKey(key) && alternateKeyReady(config))
+      return key.repeat ? handled(state) : submit(state, config, true)
 
     if (state.status === "mention-open") return insert(state, state.activeIndex)
 
@@ -367,8 +368,15 @@ function navigation(key: LineCommentEditorKey) {
   return 0
 }
 
+// A full-size editor whose alternate submit is disabled lets Mod+Enter save as Enter does; a compact one swallows it.
+function alternateKeyReady(config: LineCommentEditorConfig) {
+  if (!config.alternateSubmit) return false
+
+  return config.variant === "compact" || !config.alternateSubmit.disabled
+}
+
 function allowsAlternate(config: LineCommentEditorConfig) {
-  return config.variant === "compact" && config.alternateSubmit !== null
+  return config.alternateSubmit !== null
 }
 
 function canSubmit(config: LineCommentEditorConfig) {
