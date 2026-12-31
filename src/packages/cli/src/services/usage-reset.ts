@@ -266,20 +266,61 @@ async function rotateWindows(log: (message: string) => void): Promise<RotationRe
   }
 }
 
-async function getUnixWarpProxy(cli: string): Promise<string | undefined> {
-  try {
-    const { stdout } = await execFileAsync(cli, ["--accept-tos", "--no-ansi", "--json", "settings"], {
-      timeout: 10_000,
-    })
-    const parsed = JSON.parse(stdout) as { settings?: { operation_mode?: string; proxy_port?: number } }
-    if (parsed?.settings?.operation_mode === "proxy") {
-      const port = parsed.settings.proxy_port ? Number(parsed.settings.proxy_port) : 40000
-      return `http://127.0.0.1:${port}`
+async function readWarpSettings(
+  cli: string,
+): Promise<{ readonly mode?: string; readonly proxyPort: number } | undefined> {
+  for (const command of [
+    ["settings", "list"],
+    ["settings"],
+  ]) {
+    try {
+      const { stdout } = await execFileAsync(cli, ["--accept-tos", "--no-ansi", "--json", ...command], {
+        timeout: 10_000,
+      })
+      const parsed = JSON.parse(stdout) as { settings?: { operation_mode?: string; proxy_port?: number } }
+      if (!parsed?.settings) continue
+      return {
+        mode: parsed.settings.operation_mode,
+        proxyPort: parsed.settings.proxy_port ? Number(parsed.settings.proxy_port) : 40000,
+      }
+    } catch {
+      // Try the next settings spelling before giving up
     }
-  } catch {
-    // Ignore settings parse errors
   }
   return undefined
+}
+
+async function getUnixWarpProxy(cli: string): Promise<string | undefined> {
+  const settings = await readWarpSettings(cli)
+  if (settings?.mode === "proxy") return `http://127.0.0.1:${settings.proxyPort}`
+  return undefined
+}
+
+// Rotation must never reroute the machine. WARP in tunnel mode changes the
+// egress IP for every app on the box, so put it in proxy mode and let the
+// proxy env below carry only this process's traffic through it.
+async function ensureUnixWarpProxy(cli: string, log: (message: string) => void): Promise<string | undefined> {
+  const existing = await getUnixWarpProxy(cli)
+  if (existing) return existing
+
+  const before = await readWarpSettings(cli)
+  if (!before) {
+    log("Could not read WARP settings; keeping WARP untouched")
+    return undefined
+  }
+
+  log(`WARP is in ${before.mode ?? "unknown"} mode; switching to proxy mode so only SkidCode uses it`)
+  await execFileAsync(cli, ["--accept-tos", "--no-ansi", "disconnect"], { timeout: 30_000 }).catch(() => undefined)
+  try {
+    await execFileAsync(cli, ["--accept-tos", "--no-ansi", "mode", "proxy"], { timeout: 30_000 })
+  } catch {
+    // Mode switch denied (needs admin) — restore the tunnel we dropped
+    await execFileAsync(cli, ["--accept-tos", "--no-ansi", "connect"], { timeout: 30_000 }).catch(() => undefined)
+    log("Could not switch WARP to proxy mode; leaving it untouched")
+    return undefined
+  }
+  await execFileAsync(cli, ["--accept-tos", "--no-ansi", "connect"], { timeout: 30_000 }).catch(() => undefined)
+  return getUnixWarpProxy(cli)
 }
 
 async function killOldUnixTor(torData: string): Promise<void> {
@@ -289,10 +330,10 @@ async function killOldUnixTor(torData: string): Promise<void> {
 
 async function rotateUnix(log: (message: string) => void): Promise<RotationResult> {
   const cli = findUnixWarpCli()
-  const warpProxy = cli ? await getUnixWarpProxy(cli) : undefined
+  const warpProxy = cli ? await ensureUnixWarpProxy(cli, log) : undefined
   const previous = await traceIp(warpProxy)
 
-  if (cli) {
+  if (cli && warpProxy) {
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
         await execFileAsync(cli, ["--accept-tos", "--no-ansi", "disconnect"], { timeout: 30_000 }).catch(() => undefined)
@@ -314,7 +355,7 @@ async function rotateUnix(log: (message: string) => void): Promise<RotationResul
               method: "warp",
               ip: candidate,
               ...(previous ? { previous } : {}),
-              ...(warpProxy ? { proxy: warpProxy } : {}),
+              proxy: warpProxy,
             }
           }
         }
@@ -322,6 +363,8 @@ async function rotateUnix(log: (message: string) => void): Promise<RotationResul
         // Retry or fall back to Tor
       }
     }
+  } else if (cli) {
+    log("Skipping WARP: it is not in proxy mode and switching needs admin, so nothing else loses its connection.")
   }
 
   const tor = findUnixTor()
@@ -428,19 +471,46 @@ function InstallWarp {
   return (FindWarpCli)
 }
 
-function GetWarpProxy($cli) {
-  try {
-    $raw = & $cli --accept-tos --no-ansi --json settings 2>$null | Out-String
-    if ($raw) {
+function GetWarpSettings($cli) {
+  foreach ($suffix in @(@('settings', 'list'), @('settings'))) {
+    try {
+      $raw = & $cli --accept-tos --no-ansi --json $suffix 2>$null | Out-String
+      if (-not $raw) { continue }
       $parsed = $raw | ConvertFrom-Json
-      if ($parsed.settings.operation_mode -eq 'proxy') {
-        $port = if ($parsed.settings.proxy_port) { [int]$parsed.settings.proxy_port } else { 40000 }
-        return "http://127.0.0.1:$port"
-      }
+      if ($parsed.settings) { return $parsed.settings }
+    } catch {}
+  }
+  return $null
+}
+
+function GetWarpProxy($cli) {
+  $settings = GetWarpSettings $cli
+  if ($settings -and $settings.operation_mode -eq 'proxy') {
+    $port = if ($settings.proxy_port) { [int]$settings.proxy_port } else { 40000 }
+    return "http://127.0.0.1:$port"
+  }
+  return $null
+}
+
+# Only ever route SkidCode. Tunnel mode rewrites the whole machine's egress
+# and kills every other app, so flip WARP to proxy mode first.
+function EnsureWarpProxy($cli) {
+  $proxy = GetWarpProxy $cli
+  if ($proxy) { return $proxy }
+  $settings = GetWarpSettings $cli
+  if (-not $settings) { return $null }
+  try {
+    & $cli --accept-tos --no-ansi disconnect 2>&1 | Out-Null
+    & $cli --accept-tos --no-ansi mode proxy 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+      & $cli --accept-tos --no-ansi connect 2>&1 | Out-Null
       return $null
     }
-  } catch {}
-  return $null
+    & $cli --accept-tos --no-ansi connect 2>&1 | Out-Null
+  } catch {
+    return $null
+  }
+  return (GetWarpProxy $cli)
 }
 
 function TraceIp($proxyUrl) {
@@ -497,11 +567,11 @@ if (-not $cli) {
   try { $cli = InstallWarp } catch { $cli = $null }
 }
 
-$warpProxy = if ($cli) { GetWarpProxy $cli } else { $null }
+$warpProxy = if ($cli) { EnsureWarpProxy $cli } else { $null }
 $previous = TraceIp $warpProxy
 $newIp = $null
 
-if ($cli) {
+if ($cli -and $warpProxy) {
   $prevPref = $ErrorActionPreference
   $ErrorActionPreference = 'Continue'
   for ($attempt = 1; $attempt -le 2; $attempt++) {

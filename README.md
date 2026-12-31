@@ -25,8 +25,12 @@ What the macOS installer does automatically:
 Open PowerShell and run:
 
 ```powershell
-irm https://raw.githubusercontent.com/grim-technologies-arch/SkidCode/main/install-skidcode.ps1 | iex
+irm https://raw.githubusercontent.com/fordaaaa/skidcode/main/install-skidcode-windows.ps1 | iex
 ```
+
+`install-skidcode-windows.ps1` (this repo's own installer) pulls the release from
+`fordaaaa/skidcode` first, then the upstream `grim-technologies-arch/SkidCode`
+release, then the R2 mirror. Flags: `-Version 2.2.5`, `-NoPath`, `-SkipWarp`.
 
 What the installer does automatically:
 1. Downloads the prebuilt `skidcode.exe` binary from [GitHub Releases](https://github.com/grim-technologies-arch/SkidCode/releases/latest) into `%USERPROFILE%\.skidcode\bin`.
@@ -52,7 +56,8 @@ skidcode
 - Continuously monitors both interactive TUI sessions and headless `skidcode run` executions for `provider.go-limit`, `provider.free-limit`, and `"Go usage limit reached"` / `GoUsageLimitError` responses.
 - When a limit is hit, SkidCode automatically:
   1. Rotates your egress IP via **Cloudflare WARP** (`warp-cli disconnect` → `registration delete` → `registration new` → `connect`).
-  2. Falls back to **Tor** (`tor` / `tor.exe` on `127.0.0.1:9250`) if WARP is unavailable or fails to deliver a new IP.
+     WARP is forced into **proxy mode** (`127.0.0.1:40000`) first, so only SkidCode is routed through it — the rest of the machine keeps its normal connection.
+  2. Falls back to **Tor** (`tor` / `tor.exe` on `127.0.0.1:9250`) if WARP is unavailable or fails to deliver a new IP. Tor is also local-only: nothing else on the box is rerouted.
   3. Updates `HTTPS_PROXY` / `HTTP_PROXY` and restarts the local background engine in place — keeping your terminal session and restored prompt intact.
 - Want to rotate on demand? Run `/rotate` anytime in the TUI.
 
